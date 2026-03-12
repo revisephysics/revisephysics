@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Slaughterhouse: Thinking Space ✨ AI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #050000;
+            font-family: 'Courier New', Courier, monospace;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            z-index: 1;
+            position: relative;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            color: #ff0000;
+            z-index: 20;
+            text-shadow: 0 0 10px #ff0000;
+        }
+        .menu-btn {
+            pointer-events: auto;
+            background: rgba(139, 0, 0, 0.2);
+            border: 2px solid #ff0000;
+            padding: 15px 30px;
+            border-radius: 0;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-transform: uppercase;
+            font-weight: 900;
+            color: #ff0000;
+            letter-spacing: 0.2em;
+        }
+        .menu-btn:hover {
+            background: #ff0000;
+            color: #000;
+            box-shadow: 0 0 30px #ff0000;
+        }
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: radial-gradient(circle, rgba(40,0,0,0.9) 0%, rgba(0,0,0,1) 100%);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+            z-index: 30;
+            text-align: center;
+        }
+        .hidden { display: none !important; }
+        
+        #ai-roast {
+            color: #ffffff;
+            border-left: 4px solid #ff0000;
+            padding: 15px;
+            margin-top: 1.5rem;
+            max-width: 80%;
+            background: rgba(50, 0, 0, 0.8);
+            font-style: italic;
+            text-transform: uppercase;
+            font-size: 0.8rem;
+        }
+
+        @keyframes flicker {
+            0% { opacity: 1; }
+            5% { opacity: 0.8; }
+            10% { opacity: 1; }
+            15% { opacity: 0.9; }
+            100% { opacity: 1; }
+        }
+        .flicker { animation: flicker 0.5s infinite; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="flex justify-between items-start">
+            <div class="flex flex-col">
+                <div class="text-2xl font-black tracking-tighter italic border-b-2 border-red-600"><span id="mode-text">CUBE</span></div>
+                <div class="text-xs mt-1 text-red-500 font-bold">SECTOR: <span id="difficulty-rank">1</span></div>
+            </div>
+            <div class="flex flex-col items-end">
+                <div class="text-xl font-bold italic">RECORD: <span id="high-score">0</span>%</div>
+            </div>
+        </div>
+        
+        <div class="w-full bg-red-950/20 h-1 overflow-hidden mb-4 border-y border-red-900/50">
+            <div id="progress-bar" class="h-full bg-red-600 w-0 shadow-[0_0_15px_#ff0000]"></div>
+        </div>
+    </div>
+
+    <div id="overlay">
+        <h1 id="main-title" class="text-8xl font-black text-white mb-2 italic tracking-tighter drop-shadow-[0_0_30px_#ff0000] flicker">SLAUGHTERHOUSE</h1>
+        <p id="sub-text" class="text-red-600 mb-12 text-center px-4 tracking-[0.5em] uppercase text-xs font-bold">Abandon All Hope</p>
+        <div id="ai-roast" class="mb-8 hidden"></div>
+        <button id="start-btn" class="menu-btn text-2xl">START SUFFERING</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const apiKey = ""; 
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const modeText = document.getElementById('mode-text');
+        const highScoreEl = document.getElementById('high-score');
+        const progressBar = document.getElementById('progress-bar');
+        const overlay = document.getElementById('overlay');
+        const startBtn = document.getElementById('start-btn');
+        const aiRoastEl = document.getElementById('ai-roast');
+        const mainTitle = document.getElementById('main-title');
+        const difficultyRankEl = document.getElementById('difficulty-rank');
+
+        const LEVEL_SECONDS = 95; 
+        const FPS = 60;
+        const TOTAL_DURATION = LEVEL_SECONDS * FPS; 
+        const MODE_THRESHOLDS = { CUBE: 0, SHIP: 0.25, WAVE: 0.55 };
+        const GRID_SIZE = 40; 
+
+        let gameState = 'MENU';
+        let frameCount = 0;
+        let progress = 0;
+        let difficultyLevel = 1; 
+        let highScore = localStorage.getItem('slaughter_highscore') || 0;
+        highScoreEl.innerText = Math.floor(highScore * 100);
+
+        let player = {
+            x: 250, y: 0, vy: 0, rotation: 0,
+            mode: 'CUBE', isPressing: false, size: 30,
+            gravity: 1.3,           
+            jumpForce: -14.0,       
+            terminalVelocity: 18,   
+            groundY: 0,
+            waveTrail: []
+        };
+
+        let obstacles = [];
+        let decos = []; 
+        let speed = 7.5; // SLOWER BASE SPEED (was 10.0)
+        let lastSpawnX = 0;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            player.groundY = Math.floor((canvas.height * 0.8) / GRID_SIZE) * GRID_SIZE;
+            if (gameState !== 'PLAYING') player.y = player.groundY - player.size;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        const setPress = (val) => { 
+            if (gameState === 'PLAYING') player.isPressing = val; 
+        };
+        
+        window.addEventListener('mousedown', () => setPress(true));
+        window.addEventListener('mouseup', () => setPress(false));
+        window.addEventListener('touchstart', (e) => { 
+            if (gameState === 'PLAYING') {
+                e.preventDefault(); 
+                setPress(true); 
+            }
+        }, { passive: false });
+        window.addEventListener('touchend', () => setPress(false));
+        window.addEventListener('keydown', (e) => { 
+            if(e.code === 'Space' || e.code === 'ArrowUp') setPress(true); 
+        });
+        window.addEventListener('keyup', (e) => { 
+            if(e.code === 'Space' || e.code === 'ArrowUp') setPress(false); 
+        });
+
+        async function generateAIRoast() {
+            if (!apiKey) return;
+            aiRoastEl.classList.remove('hidden');
+            aiRoastEl.innerText = 'REAPING SOUL...';
+            try {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        contents: [{ parts: [{ text: `The player died at ${Math.floor(progress * 100)}% on a level called 'Slaughterhouse'. Be extremely cold, dark, and insulting about their failure.` }] }] 
+                    })
+                });
+                const result = await response.json();
+                aiRoastEl.innerText = result.candidates[0].content.parts[0].text;
+            } catch (e) { aiRoastEl.innerText = "NOT EVEN WORTHY OF THE BLADE."; }
+        }
+
+        function createObstacle(x) {
+            const r = Math.random();
+            const difficultyScale = 1 + (difficultyLevel * 0.1);
+
+            if (player.mode === 'CUBE') {
+                if (r < 0.4) {
+                    obstacles.push({ x, y: player.groundY, type: 'SPIKE', width: GRID_SIZE, height: GRID_SIZE + 2 });
+                } else if (r < 0.7) {
+                    obstacles.push({ x, y: player.groundY - GRID_SIZE, type: 'BLOCK', width: GRID_SIZE, height: GRID_SIZE });
+                    if (Math.random() > 0.4) obstacles.push({ x: x + GRID_SIZE, y: player.groundY - GRID_SIZE, type: 'BLOCK', width: GRID_SIZE, height: GRID_SIZE });
+                } else {
+                    const count = Math.random() > 0.5 ? 2 : 1; 
+                    for(let i=0; i<count; i++) {
+                        obstacles.push({ x: x + (i * GRID_SIZE), y: player.groundY, type: 'SPIKE', width: GRID_SIZE, height: GRID_SIZE + 2 });
+                    }
+                }
+            } else if (player.mode === 'SHIP') {
+                const gap = Math.max(160, 230 / difficultyScale); 
+                const topH = Math.floor((Math.random() * (canvas.height - gap - 300) + 150) / GRID_SIZE) * GRID_SIZE;
+                obstacles.push({ x, y: 0, type: 'PILLAR', width: GRID_SIZE * 2, height: topH, isMonster: true });
+                obstacles.push({ x, y: topH + gap, type: 'PILLAR', width: GRID_SIZE * 2, height: canvas.height, isMonster: true });
+            } else {
+                const gap = 160 / difficultyScale; 
+                const offset = Math.sin(frameCount * 0.08) * 120;
+                obstacles.push({ x, y: 0, type: 'THORN', width: GRID_SIZE * 2.5, height: (canvas.height/2 - gap/2) + offset });
+                obstacles.push({ x, y: (canvas.height/2 + gap/2) + offset, type: 'THORN', width: GRID_SIZE * 2.5, height: canvas.height });
+            }
+        }
+
+        function spawnDeco() {
+            const isSky = Math.random() > 0.5;
+            decos.push({
+                x: canvas.width + 100,
+                y: isSky ? Math.random() * 150 : (canvas.height - 150 + Math.random() * 150),
+                size: 70 + Math.random() * 100,
+                rot: 0,
+                rotSpd: (Math.random() - 0.5) * 0.4,
+            });
+        }
+
+        function resetGame() {
+            frameCount = 0; 
+            progress = 0; 
+            obstacles = []; 
+            decos = [];
+            player.mode = 'CUBE'; 
+            player.y = player.groundY - player.size;
+            player.vy = 0; 
+            player.rotation = 0; 
+            player.waveTrail = [];
+            lastSpawnX = 0;
+            gameState = 'PLAYING';
+            overlay.classList.add('hidden');
+            aiRoastEl.classList.add('hidden');
+            modeText.innerText = "CUBE";
+            difficultyRankEl.innerText = difficultyLevel;
+        }
+
+        function checkCollision(px, py, pw, ph, obs) {
+            const padding = 8; 
+            if (obs.type === 'SPIKE' || obs.type === 'THORN') {
+                return (px + pw - padding > obs.x && px + padding < obs.x + obs.width && 
+                        py + ph - padding > obs.y - (obs.type==='SPIKE'?obs.height:0) && 
+                        py + padding < (obs.type==='THORN' && obs.y === 0 ? obs.height : (obs.y + obs.height)));
+            }
+            return (px + pw - padding > obs.x && px + padding < obs.x + obs.width && 
+                    py + ph - padding > obs.y && py + padding < obs.y + obs.height);
+        }
+
+        function drawMonster(x, y, w, h, isTop) {
+            ctx.save();
+            ctx.translate(x + w/2, isTop ? y + h : y);
+            const mouthOpen = Math.sin(frameCount * 0.2) * 20;
+            ctx.fillStyle = '#0a0000';
+            ctx.strokeStyle = '#ff0000';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(0, isTop ? -w : w, w * 1.8, 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#ff0000';
+            ctx.shadowBlur = 20; ctx.shadowColor = 'red';
+            ctx.beginPath(); ctx.arc(-w/1.5, isTop ? -w : w, 10, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(w/1.5, isTop ? -w : w, 10, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.shadowBlur = 0;
+            for(let i = -w * 1.5; i <= w * 1.5; i += 20) {
+                ctx.beginPath();
+                if(isTop) {
+                    ctx.moveTo(i, 0);
+                    ctx.lineTo(i + 10, -30 - mouthOpen);
+                    ctx.lineTo(i + 20, 0);
+                } else {
+                    ctx.moveTo(i, 0);
+                    ctx.lineTo(i + 10, 30 + mouthOpen);
+                    ctx.lineTo(i + 20, 0);
+                }
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        function update() {
+            if (gameState !== 'PLAYING') return;
+            frameCount++;
+            progress = frameCount / TOTAL_DURATION;
+            progressBar.style.width = (progress * 100) + '%';
+
+            if (progress >= 1) {
+                gameState = 'WIN';
+                overlay.classList.remove('hidden');
+                mainTitle.innerText = "EXTERMINATED";
+                difficultyLevel++;
+                return;
+            }
+
+            // SLOWER PROGRESSIVE SPEED INCREASE
+            const currentSpeed = speed + (progress * 3); 
+            if (Math.abs(progress - MODE_THRESHOLDS.SHIP) < 0.003 && player.mode === 'CUBE') player.mode = 'SHIP';
+            if (Math.abs(progress - MODE_THRESHOLDS.WAVE) < 0.003 && player.mode === 'SHIP') player.mode = 'WAVE';
+            modeText.innerText = player.mode;
+
+            if (player.mode === 'CUBE') {
+                const onGround = player.y >= player.groundY - player.size - 2;
+                if (player.isPressing && onGround) {
+                    player.vy = player.jumpForce;
+                }
+                player.vy += player.gravity;
+                if(player.vy > player.terminalVelocity) player.vy = player.terminalVelocity;
+                player.y += player.vy;
+                if (player.y > player.groundY - player.size) {
+                    player.y = player.groundY - player.size;
+                    player.vy = 0;
+                    player.rotation = Math.round(player.rotation / (Math.PI/2)) * (Math.PI/2);
+                } else {
+                    player.rotation += 0.18;
+                }
+            } else if (player.mode === 'SHIP') {
+                player.vy += player.isPressing ? -0.9 : 0.8;
+                player.vy *= 0.95;
+                player.y += player.vy;
+                player.rotation = player.vy * 0.1;
+                if(player.y < 10) { player.y = 10; player.vy = 1; }
+                if(player.y > player.groundY - player.size) { player.y = player.groundY - player.size; player.vy = -1; }
+            } else {
+                player.vy = player.isPressing ? -currentSpeed : currentSpeed;
+                player.y += player.vy;
+                player.rotation = player.isPressing ? -0.5 : 0.5;
+                player.waveTrail.unshift({x: player.x + 15, y: player.y + 15});
+                if(player.waveTrail.length > 50) player.waveTrail.pop();
+            }
+
+            // SPAWN INTERVAL ADJUSTED FOR SLOWER SPEED
+            const spawnInterval = 45 / (1 + progress);
+            if (frameCount - lastSpawnX > spawnInterval) {
+                if (Math.random() < 0.4) { 
+                    createObstacle(canvas.width + 100);
+                }
+                lastSpawnX = frameCount;
+            }
+            if (frameCount % 60 === 0) spawnDeco();
+
+            obstacles.forEach(obs => {
+                obs.x -= currentSpeed;
+                if (checkCollision(player.x, player.y, player.size, player.size, obs)) {
+                    if (obs.type === 'BLOCK' && player.mode === 'CUBE' && player.vy > 0 && player.y + player.size < obs.y + 20) {
+                        player.y = obs.y - player.size;
+                        player.vy = 0;
+                    } else {
+                        gameOver();
+                    }
+                }
+            });
+            decos.forEach(d => { d.x -= currentSpeed * 0.5; d.rot += d.rotSpd; });
+            
+            obstacles = obstacles.filter(o => o.x > -400);
+            decos = decos.filter(d => d.x > -400);
+        }
+
+        function gameOver() {
+            gameState = 'GAMEOVER';
+            overlay.classList.remove('hidden');
+            mainTitle.innerText = "FAILED";
+            if (progress > highScore) {
+                highScore = progress;
+                localStorage.setItem('slaughter_highscore', highScore);
+                highScoreEl.innerText = Math.floor(highScore * 100);
+            }
+            generateAIRoast();
+        }
+
+        function draw() {
+            ctx.fillStyle = '#050000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            const currentSpeed = speed + (progress * 3);
+            ctx.strokeStyle = '#220000';
+            ctx.lineWidth = 1;
+            const scrollOffset = (frameCount * currentSpeed) % GRID_SIZE;
+            for(let x = -scrollOffset; x < canvas.width; x += GRID_SIZE) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+            }
+
+            const pulse = Math.sin(frameCount * 0.1) * 0.1 + 0.08;
+            ctx.fillStyle = `rgba(180, 0, 0, ${pulse})`;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            decos.forEach(d => {
+                ctx.save();
+                ctx.translate(d.x, d.y);
+                ctx.rotate(d.rot);
+                ctx.globalAlpha = 0.3;
+                ctx.fillStyle = '#1a0000';
+                ctx.strokeStyle = '#ff0000';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                for(let i=0; i<14; i++) {
+                    const angle = (i / 14) * Math.PI * 2;
+                    ctx.lineTo(Math.cos(angle) * d.size, Math.sin(angle) * d.size);
+                    ctx.lineTo(Math.cos(angle + 0.1) * d.size * 0.6, Math.sin(angle + 0.1) * d.size * 0.6);
+                }
+                ctx.closePath(); ctx.fill(); ctx.stroke();
+                ctx.restore();
+            });
+            ctx.globalAlpha = 1.0;
+
+            if (player.mode === 'WAVE' && player.waveTrail.length > 1) {
+                ctx.beginPath(); ctx.strokeStyle = '#ff0000'; ctx.lineWidth = 5;
+                ctx.shadowBlur = 20; ctx.shadowColor = '#ff0000';
+                ctx.moveTo(player.waveTrail[0].x, player.waveTrail[0].y);
+                for(let i=1; i<player.waveTrail.length; i++) {
+                    ctx.lineTo(player.waveTrail[i].x - (i * currentSpeed), player.waveTrail[i].y);
+                }
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+            }
+
+            obstacles.forEach(obs => {
+                if (obs.type === 'SPIKE') {
+                    ctx.fillStyle = '#000'; ctx.strokeStyle = '#ff0000'; ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.moveTo(obs.x, obs.y);
+                    ctx.lineTo(obs.x + obs.width/2, obs.y - obs.height);
+                    ctx.lineTo(obs.x + obs.width, obs.y);
+                    ctx.closePath(); ctx.fill(); ctx.stroke();
+                } else if (obs.type === 'BLOCK') {
+                    ctx.fillStyle = '#000'; ctx.strokeStyle = '#880000'; ctx.lineWidth = 3;
+                    ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+                    ctx.strokeRect(obs.x, obs.y, obs.width, obs.height);
+                } else if (obs.isMonster) {
+                    drawMonster(obs.x, obs.y, obs.width, obs.height, obs.y === 0);
+                } else {
+                    ctx.fillStyle = '#0a0000'; ctx.strokeStyle = '#ff0000';
+                    ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+                    ctx.strokeRect(obs.x, obs.y, obs.width, obs.height);
+                }
+            });
+
+            ctx.save();
+            ctx.translate(player.x + player.size/2, player.y + player.size/2);
+            ctx.rotate(player.rotation);
+            ctx.shadowBlur = 25; ctx.shadowColor = '#ff0000';
+            ctx.fillStyle = '#000';
+            ctx.fillRect(-player.size/2, -player.size/2, player.size, player.size);
+            ctx.strokeStyle = '#ff0000'; ctx.lineWidth = 4;
+            ctx.strokeRect(-player.size/2, -player.size/2, player.size, player.size);
+            ctx.fillStyle = '#ff0000';
+            ctx.fillRect(3, -10, 6, 6); ctx.fillRect(3, 4, 6, 6);
+            ctx.restore();
+            
+            ctx.fillStyle = '#110000';
+            ctx.fillRect(0, player.groundY, canvas.width, canvas.height - player.groundY);
+            ctx.fillStyle = '#ff0000';
+            ctx.fillRect(0, player.groundY, canvas.width, 3);
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        startBtn.onclick = (e) => {
+            e.preventDefault();
+            resetGame();
+        };
+
+        loop();
+    </script>
+</body>
+</html>
